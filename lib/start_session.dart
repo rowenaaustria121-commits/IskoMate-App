@@ -12,6 +12,7 @@ import 'solo_session_screen.dart';
 import 'classroom_session_screen.dart';
 import 'online_session_screen.dart';
 import 'select_session_screen.dart';
+import 'list_sessions_screen.dart'; // Import ListSessionsScreen
 
 enum SessionMode { solo, classroom, online }
 
@@ -348,7 +349,11 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                       ),
                     ),
                     onPressed: () {
-                      // TODO: Navigate to List of Sessions page
+                      // Navigate to ListSessionsScreen
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (context) => const ListSessionsScreen()),
+                      );
                     },
                     child: const Text('List of Sessions'),
                   ),
