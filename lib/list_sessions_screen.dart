@@ -3,6 +3,7 @@ import 'theme.dart';
 import 'view_session_screen.dart';
 import 'edit_session_screen.dart';
 import 'add_session_screen.dart';
+import 'active_session_screen.dart'; // Add this import
 
 class ListSessionsScreen extends StatefulWidget {
   const ListSessionsScreen({super.key});
@@ -95,7 +96,15 @@ class _ListSessionsScreenState extends State<ListSessionsScreen> {
                     side: BorderSide(color: kAccentColor, width: 2),
                   ),
                 ),
-                onPressed: () {},
+                // --- THIS IS THE CHANGE ---
+                // Clicking the button now calls _onViewSessionPressed
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => ActiveSessionScreen(session: session),
+                  ),
+                ),
+                // --- END OF CHANGE ---
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12.0),
                   child: Row(

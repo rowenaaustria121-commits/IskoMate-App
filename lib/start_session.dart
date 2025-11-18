@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:iskomate/video.dart';
-
-import 'session.dart';
 import 'overlay_logo.dart';
 import 'theme.dart';
 import 'provision_screen.dart';
