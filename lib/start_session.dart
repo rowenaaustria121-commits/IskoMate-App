@@ -1,17 +1,19 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:iskomate/video.dart';
+
 import 'overlay_logo.dart';
 import 'theme.dart';
 import 'provision_screen.dart';
 import 'solo_session_screen.dart';
 import 'classroom_session_screen.dart';
-import 'online_session_screen.dart';
 import 'select_session_screen.dart';
-import 'list_sessions_screen.dart'; // Import ListSessionsScreen
+import 'list_sessions_screen.dart';
+import 'api_service.dart';
+import 'video.dart';
 
-enum SessionMode { solo, classroom, online }
+enum SessionMode { solo, classroom }
 
 class SessionSetupScreen extends StatefulWidget {
   final String? selectedDeviceName;
@@ -25,17 +27,28 @@ class SessionSetupScreen extends StatefulWidget {
 class _SessionSetupScreenState extends State<SessionSetupScreen> {
   SessionMode _selectedMode = SessionMode.solo;
   final TextEditingController _sessionNameController = TextEditingController();
-  String? _selectedSessionName; // Store selected session for Classroom/Online
+  String? _selectedSessionName;
+  int?    _selectedSessionId;
+  bool    _isLoading    = false;
+  bool    _serverOnline = false;
+  Timer?  _connectionTimer;
 
   @override
   void initState() {
     super.initState();
     _setSystemUIOverlay();
+    _sessionNameController.addListener(() => setState(() {}));
+    _checkConnection();
+    _connectionTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _checkConnection(),
+    );
   }
 
   @override
   void dispose() {
     _sessionNameController.dispose();
+    _connectionTimer?.cancel();
     super.dispose();
   }
 
@@ -48,9 +61,50 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
     ));
   }
 
+  Future<void> _checkConnection() async {
+    final online = await ApiService.checkServerConnection();
+    if (!mounted) return;
+    setState(() => _serverOnline = online);
+  }
+
+  /// Opens the provision screen in re-provisioning mode (has a back button).
+  /// If the user successfully re-provisions, the new device is saved and we
+  /// stay in the app. If they cancel they just come back here.
+  void _openWifiSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => const ProvisionScreen(isReprovisioning: true),
+      ),
+    );
+  }
+
+  /// Hard-reset: clears saved WiFi and goes back to the initial provision flow.
   Future<void> _disconnectDevice() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reset WiFi'),
+        content: const Text(
+            'This will clear the saved WiFi connection. You will need to re-provision the Pi before using the app again.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reset', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('selectedDeviceName');
+    await prefs.remove('provisioned_ssid');
+    await prefs.remove('provisioned_ip');
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const ProvisionScreen()),
@@ -59,42 +113,99 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
   }
 
   void _onSelectSessionPressed() async {
-    // Navigate to SelectSessionScreen and wait for result
-    final result = await Navigator.push<String>(
+    final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(builder: (context) => const SelectSessionScreen()),
     );
     if (result != null) {
       setState(() {
-        _selectedSessionName = result; // Update selected session
+        _selectedSessionName = result['name'];
+        _selectedSessionId   = result['id'];
       });
     }
   }
 
-  void _onStartPressed() {
-    final sessionName = _selectedMode == SessionMode.solo
-        ? (_sessionNameController.text.trim().isEmpty
-            ? 'Session ${DateTime.now().millisecondsSinceEpoch}'
-            : _sessionNameController.text.trim())
-        : (_selectedSessionName ?? '');
+  Future<void> _onStartPressed() async {
+    setState(() => _isLoading = true);
 
-    Widget nextScreen;
-    switch (_selectedMode) {
-      case SessionMode.solo:
-        nextScreen = SoloSessionScreen(sessionName: sessionName);
-        break;
-      case SessionMode.classroom:
-        nextScreen = ClassroomSessionScreen(sessionName: sessionName);
-        break;
-      case SessionMode.online:
-        nextScreen = OnlineSessionScreen(sessionName: sessionName);
-        break;
+    // Mode is now sent directly in the session start request body.
+    // The server no longer has a separate /mode endpoint.
+    final modeString = _selectedMode == SessionMode.solo ? 'solo' : 'classroom';
+
+    if (_selectedMode == SessionMode.solo) {
+      final sessionName = _sessionNameController.text.trim().isEmpty
+          ? 'Session ${DateTime.now().millisecondsSinceEpoch}'
+          : _sessionNameController.text.trim();
+
+      // Pass mode directly — server starts the correct AI pipeline immediately.
+      final result = await ApiService.startSession(sessionName, modeString);
+      setState(() => _isLoading = false);
+
+      if (result == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Could not connect to server. Is the laptop server running?')),
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => SoloSessionScreen(
+            sessionName: sessionName,
+            sessionId:   result['session_id'],
+          ),
+        ),
+      );
+    } else {
+      if (_selectedSessionName == null || _selectedSessionId == null) {
+        setState(() => _isLoading = false);
+        return;
+      }
+
+      // Pass mode directly — server clones students and starts classroom model.
+      final result = await ApiService.startSessionFrom(
+        _selectedSessionId!,
+        _selectedSessionName!,
+        modeString,
+      );
+      setState(() => _isLoading = false);
+
+      if (result == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  'Could not connect to server. Is the laptop server running?')),
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => ClassroomSessionScreen(
+            sessionName: _selectedSessionName!,
+            sessionId:   result['session_id'],
+          ),
+        ),
+      );
     }
+  }
 
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (context) => nextScreen),
-    );
+  bool get _canStart {
+    if (_isLoading) return false;
+    if (!_serverOnline) return false;
+    if (_selectedMode == SessionMode.solo) {
+      return _sessionNameController.text.trim().isNotEmpty;
+    } else {
+      return _selectedSessionName != null;
+    }
   }
 
   Widget _buildToggle() {
@@ -102,16 +213,17 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
       children: [
         Expanded(
           child: GestureDetector(
-            onTap: () {
-              setState(() {
-                _selectedMode = SessionMode.solo;
-                _selectedSessionName = null; // Clear selected session
-              });
-            },
+            onTap: () => setState(() {
+              _selectedMode        = SessionMode.solo;
+              _selectedSessionName = null;
+              _selectedSessionId   = null;
+            }),
             child: Container(
               height: 44,
               decoration: BoxDecoration(
-                color: _selectedMode == SessionMode.solo ? kAccentColor : Colors.transparent,
+                color: _selectedMode == SessionMode.solo
+                    ? kAccentColor
+                    : Colors.transparent,
                 border: Border.all(color: kAccentColor, width: 2),
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(8),
@@ -122,7 +234,9 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                 child: Text(
                   'Solo',
                   style: TextStyle(
-                    color: _selectedMode == SessionMode.solo ? Colors.white : kLightGreyColor,
+                    color: _selectedMode == SessionMode.solo
+                        ? Colors.white
+                        : kLightGreyColor,
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
                   ),
@@ -133,46 +247,17 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
         ),
         Expanded(
           child: GestureDetector(
-            onTap: () {
-              setState(() {
-                _selectedMode = SessionMode.classroom;
-                _selectedSessionName = null; // Clear selected session
-              });
-            },
+            onTap: () => setState(() {
+              _selectedMode        = SessionMode.classroom;
+              _selectedSessionName = null;
+              _selectedSessionId   = null;
+            }),
             child: Container(
               height: 44,
               decoration: BoxDecoration(
-                color: _selectedMode == SessionMode.classroom ? kAccentColor : Colors.transparent,
-                border: Border(
-                  top: BorderSide(color: kAccentColor, width: 2),
-                  bottom: BorderSide(color: kAccentColor, width: 2),
-                ),
-              ),
-              child: Center(
-                child: Text(
-                  'Classroom',
-                  style: TextStyle(
-                    color: _selectedMode == SessionMode.classroom ? Colors.white : kLightGreyColor,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: GestureDetector(
-            onTap: () {
-              setState(() {
-                _selectedMode = SessionMode.online;
-                _selectedSessionName = null; // Clear selected session
-              });
-            },
-            child: Container(
-              height: 44,
-              decoration: BoxDecoration(
-                color: _selectedMode == SessionMode.online ? kAccentColor : Colors.transparent,
+                color: _selectedMode == SessionMode.classroom
+                    ? kAccentColor
+                    : Colors.transparent,
                 border: Border.all(color: kAccentColor, width: 2),
                 borderRadius: const BorderRadius.only(
                   topRight: Radius.circular(8),
@@ -181,9 +266,11 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
               ),
               child: Center(
                 child: Text(
-                  'Online',
+                  'Classroom',
                   style: TextStyle(
-                    color: _selectedMode == SessionMode.online ? Colors.white : kLightGreyColor,
+                    color: _selectedMode == SessionMode.classroom
+                        ? Colors.white
+                        : kLightGreyColor,
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
                   ),
@@ -198,16 +285,19 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isClassOrOnline = _selectedMode == SessionMode.classroom || _selectedMode == SessionMode.online;
+    final isClassroom     = _selectedMode == SessionMode.classroom;
+    final isSoloNameEmpty = _selectedMode == SessionMode.solo &&
+        _sessionNameController.text.trim().isEmpty;
+
     return Scaffold(
       backgroundColor: kBackgroundColor,
       body: SafeArea(
-        child: Stack( // <-- Re-introduced Stack
+        child: Stack(
           children: [
-            // --- Main Content ---
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20.0, vertical: 12.0),
-              child: SingleChildScrollView( // <-- Added SingleChildScrollView
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 20.0, vertical: 12.0),
+              child: SingleChildScrollView(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -223,14 +313,50 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                         letterSpacing: 2,
                       ),
                     ),
-                    const SizedBox(height: 24),
-                    if (isClassOrOnline) ...[
-                      // Select Session Button
+                    const SizedBox(height: 10),
+
+                    // ── Server connection status ───────────────────────────
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 400),
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: _serverOnline
+                                ? Colors.greenAccent
+                                : Colors.redAccent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 400),
+                          style: TextStyle(
+                            color: _serverOnline
+                                ? Colors.greenAccent
+                                : Colors.redAccent,
+                            fontSize: 13,
+                          ),
+                          child: Text(
+                            _serverOnline
+                                ? 'Server connected'
+                                : 'Server unreachable',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+
+                    // ── Session input ──────────────────────────────────────
+                    if (isClassroom) ...[
                       SizedBox(
                         height: 55,
                         child: OutlinedButton(
                           style: OutlinedButton.styleFrom(
-                            side: BorderSide(color: kAccentColor, width: 2),
+                            side: const BorderSide(
+                                color: kAccentColor, width: 2),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10.0),
                             ),
@@ -242,38 +368,42 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                             children: [
                               Text(
                                 _selectedSessionName ?? 'Select Session',
-                                style: TextStyle(
-                                  color: kLightGreyColor,
-                                  fontSize: 18,
-                                ),
+                                style: const TextStyle(
+                                    color: kLightGreyColor, fontSize: 18),
                               ),
-                              Icon(Icons.chevron_right, color: kAccentColor),
+                              const Icon(Icons.chevron_right,
+                                  color: kAccentColor),
                             ],
                           ),
                         ),
                       ),
                       const SizedBox(height: 24),
                     ] else ...[
-                      // Session Name Input (for Solo)
-                      TextField(
-                        controller: _sessionNameController,
-                        decoration: InputDecoration(
-                          hintText: 'Session name',
-                          hintStyle: const TextStyle(color: kLightGreyColor),
-                          filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10.0),
-                            borderSide: BorderSide.none,
+                      SizedBox(
+                        height: 55,
+                        child: TextField(
+                          controller: _sessionNameController,
+                          decoration: InputDecoration(
+                            hintText: 'Session name',
+                            hintStyle:
+                                const TextStyle(color: kLightGreyColor),
+                            filled: true,
+                            fillColor: Colors.white,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10.0),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 15),
                           ),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
+                          style: const TextStyle(
+                              color: Colors.black, fontSize: 18),
                         ),
-                        style: const TextStyle(color: Colors.black, fontSize: 18),
                       ),
                       const SizedBox(height: 24),
                     ],
 
-                    // START Button
+                    // ── START button ───────────────────────────────────────
                     SizedBox(
                       height: 70,
                       child: ElevatedButton(
@@ -281,17 +411,25 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                           backgroundColor: kAccentColor,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(vertical: 15),
-                          textStyle: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+                          textStyle: const TextStyle(
+                              fontSize: 32, fontWeight: FontWeight.bold),
                         ),
-                        onPressed: (isClassOrOnline && _selectedSessionName == null)
+                        onPressed: (isSoloNameEmpty ||
+                                (isClassroom &&
+                                    _selectedSessionName == null) ||
+                                _isLoading ||
+                                !_serverOnline)
                             ? null
                             : _onStartPressed,
-                        child: const Text('START'),
+                        child: _isLoading
+                            ? const CircularProgressIndicator(
+                                color: Colors.white)
+                            : const Text('START'),
                       ),
                     ),
                     const SizedBox(height: 32),
 
-                    // SET MODE Title
+                    // ── SET MODE ───────────────────────────────────────────
                     const Text(
                       'SET MODE',
                       textAlign: TextAlign.center,
@@ -307,14 +445,15 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                     SizedBox(height: 44, child: _buildToggle()),
                     const SizedBox(height: 24),
 
-                    // Camera Preview Button (always works)
+                    // ── Camera Preview ─────────────────────────────────────
                     SizedBox(
                       height: 44,
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: kAccentColor,
                           foregroundColor: Colors.white,
-                          textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                          textStyle: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 16),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -324,74 +463,48 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                         onPressed: () {
                           showDialog(
                             context: context,
-                            builder: (context) => const VideoPreviewDialog(
-                              webSocketUrl: 'ws://100.74.50.99:8765',
-                              width: 340,
-                              height: 220,
-                            ),
+                            builder: (context) => const VideoPreviewDialog(),
                           );
                         },
                       ),
                     ),
                     const SizedBox(height: 12),
 
-                    // List of Sessions Button (only for Classroom/Online)
-                    if (isClassOrOnline)
+                    // ── List of Sessions (classroom only) ──────────────────
+                    if (isClassroom)
                       SizedBox(
                         height: 44,
                         child: ElevatedButton(
                           style: ElevatedButton.styleFrom(
                             backgroundColor: kAccentColor,
                             foregroundColor: Colors.white,
-                            textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                            textStyle: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 16),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                           onPressed: () {
-                            // Navigate to ListSessionsScreen
                             Navigator.push(
                               context,
-                              MaterialPageRoute(builder: (context) => const ListSessionsScreen()),
+                              MaterialPageRoute(
+                                  builder: (context) =>
+                                      const ListSessionsScreen()),
                             );
                           },
                           child: const Text('List of Sessions'),
                         ),
                       ),
-                    const SizedBox(height: 100), // Add padding for bottom button
+
+                    const SizedBox(height: 100),
                   ],
                 ),
               ),
             ),
 
-            // --- Overlays ---
-
-            // Top-right Menu Button
-            Positioned(
-              top: 12,
-              right: 12,
-              child: Material(
-                color: Colors.transparent,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    splashRadius: 24,
-                    icon: const Icon(Icons.menu, color: Colors.white),
-                    onPressed: () {
-                      // Changed this to navigate to ListSessionsScreen
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (context) => const ListSessionsScreen()),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-
-            // Disconnect button bottom-left
+            // ── WiFi Settings button (bottom left) ─────────────────────────
+            // Tap  → re-provision screen (has back button to cancel)
+            // Hold → hard-reset saved WiFi and go to fresh provision flow
             Align(
               alignment: Alignment.bottomLeft,
               child: SafeArea(
@@ -400,42 +513,22 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                 right: false,
                 bottom: true,
                 minimum: const EdgeInsets.all(12),
-                child: SizedBox(
-                  width: 48,
-                  height: 100,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    splashRadius: 24,
-                    icon: SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          const Icon(Icons.wifi, color: Colors.white, size: 28),
-                          Positioned(
-                            right: 0,
-                            bottom: 0,
-                            child: Container(
-                              padding: const EdgeInsets.all(0),
-                              decoration: const BoxDecoration(
-                                color: Colors.red,
-                                shape: BoxShape.circle,
-                              ),
-                              constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                              child: const Center(
-                                child: Text('!',
-                                    style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold)),
-                              ),
-                            ),
-                          ),
-                        ],
+                child: Tooltip(
+                  message: 'WiFi Settings  (Hold to reset)',
+                  child: GestureDetector(
+                    onLongPress: _disconnectDevice,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      splashRadius: 24,
+                      icon: Icon(
+                        _serverOnline ? Icons.wifi : Icons.wifi_off,
+                        color: _serverOnline
+                            ? Colors.greenAccent
+                            : Colors.white54,
+                        size: 28,
                       ),
+                      onPressed: _openWifiSettings,
                     ),
-                    onPressed: _disconnectDevice,
                   ),
                 ),
               ),

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'theme.dart';
+import 'api_service.dart';
 
 class AddSessionScreen extends StatefulWidget {
   const AddSessionScreen({super.key});
@@ -10,43 +12,61 @@ class AddSessionScreen extends StatefulWidget {
 
 class _AddSessionScreenState extends State<AddSessionScreen> {
   final TextEditingController _sessionNameController = TextEditingController();
-  final TextEditingController _studentNoController = TextEditingController();
+  final TextEditingController _studentIdController   = TextEditingController();
+  final TextEditingController _studentNameController = TextEditingController();
 
   final List<Map<String, String>> students = [];
+  bool _isSaving = false;
 
-  void _addStudent() {
-    final studentNo = _studentNoController.text.trim();
-    if (studentNo.isNotEmpty) {
-      setState(() {
-        students.add({
-          'name': studentNo,
-          'id': '2022-09934-MN-0', // You can change this logic as needed
-        });
-        _studentNoController.clear();
-      });
-    }
+  void _addStudent(String id, String name) {
+    setState(() {
+      students.add({'id': id, 'name': name});
+    });
   }
 
-  void _saveSession() {
+  Future<void> _saveSession() async {
     final sessionName = _sessionNameController.text.trim();
-    if (sessionName.isEmpty) {
+    if (sessionName.isEmpty) return;
+
+    setState(() => _isSaving = true);
+
+    // Create session on server.
+    // 'classroom' is used here because AddSession only builds a student roster
+    // and immediately ends the session — no inference pipeline is started.
+    final result = await ApiService.startSession(sessionName, 'classroom');
+
+    if (result == null) {
+      setState(() => _isSaving = false);
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a session name')),
+        const SnackBar(content: Text('Failed to save session. Is the server running?')),
       );
       return;
     }
-    // Save logic here (e.g., add to a list, send to backend, etc.)
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Session "$sessionName" saved')),
-    );
-    // Optionally, you can clear the fields or pop the screen
-    // Navigator.pop(context);
+
+    final int sessionId = result['session_id'];
+
+    // Save students to server
+    if (students.isNotEmpty) {
+      await ApiService.saveStudents(
+        sessionId,
+        students.map((s) => {'name': s['name']!, 'student_id': s['id']!}).toList(),
+      );
+    }
+
+    // End session immediately since this is just adding to the list
+    await ApiService.endSession();
+
+    setState(() => _isSaving = false);
+    if (!mounted) return;
+    Navigator.pop(context);
   }
 
   @override
   void dispose() {
     _sessionNameController.dispose();
-    _studentNoController.dispose();
+    _studentIdController.dispose();
+    _studentNameController.dispose();
     super.dispose();
   }
 
@@ -74,14 +94,8 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Name of Session:',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
+            const Text('Name of Session:',
+                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w500)),
             const SizedBox(height: 8),
             Row(
               children: [
@@ -89,27 +103,18 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
                   child: TextField(
                     controller: _sessionNameController,
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      fontStyle: FontStyle.italic,
-                    ),
+                        color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold, fontStyle: FontStyle.italic),
                     decoration: InputDecoration(
                       hintText: 'Enter Name of Session',
-                      hintStyle: const TextStyle(
-                        color: Colors.white70,
-                        fontStyle: FontStyle.italic,
-                      ),
+                      hintStyle: const TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
                       filled: true,
                       fillColor: Colors.transparent,
                       enabledBorder: OutlineInputBorder(
-                        borderSide: BorderSide(color: Colors.white, width: 1.5),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                          borderSide: const BorderSide(color: Colors.white, width: 1.5),
+                          borderRadius: BorderRadius.circular(8)),
                       focusedBorder: OutlineInputBorder(
-                        borderSide: BorderSide(color: kAccentColor, width: 2),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                          borderSide: BorderSide(color: kAccentColor, width: 2),
+                          borderRadius: BorderRadius.circular(8)),
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     ),
                   ),
@@ -120,55 +125,45 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
                     backgroundColor: kAccentColor,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
-                  onPressed: _saveSession,
-                  child: const Text('Save'),
+                  onPressed: _isSaving ? null : _saveSession,
+                  child: _isSaving
+                      ? const SizedBox(width: 18, height: 18,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : const Text('Save'),
                 ),
               ],
             ),
             const SizedBox(height: 24),
-            const Text(
-              'List of Students Enrolled:',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
+            const Text('List of Students Enrolled:',
+                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w500)),
             const SizedBox(height: 8),
             Expanded(
               child: Scrollbar(
                 thumbVisibility: true,
                 child: ListView.separated(
                   itemCount: students.length,
-                  separatorBuilder: (context, index) => Divider(
-                    color: Colors.white.withOpacity(0.5),
-                    thickness: 1,
-                    height: 18,
-                  ),
+                  separatorBuilder: (_, __) => Divider(
+                      color: Colors.white.withOpacity(0.5), thickness: 1, height: 18),
                   itemBuilder: (context, index) {
                     final student = students[index];
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    return Row(
                       children: [
-                        Text(
-                          student['name']!,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(student['name']!,
+                                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+                              Text(student['id']!,
+                                  style: const TextStyle(color: Colors.white, fontSize: 14)),
+                            ],
                           ),
                         ),
-                        Text(
-                          student['id']!,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w400,
-                          ),
+                        IconButton(
+                          icon: const Icon(Icons.delete, color: Colors.red),
+                          onPressed: () => setState(() => students.removeAt(index)),
                         ),
                       ],
                     );
@@ -177,40 +172,53 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            const Text(
-              'Add Student:',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
+            const Text('Add Student:',
+                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w500)),
             const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
                   child: TextField(
-                    controller: _studentNoController,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontStyle: FontStyle.italic,
-                    ),
+                    controller: _studentNameController,
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r"[^\d]+"))],
+                    style: const TextStyle(color: Colors.white, fontStyle: FontStyle.italic),
                     decoration: InputDecoration(
-                      hintText: 'Enter Student No.',
-                      hintStyle: const TextStyle(
-                        color: Colors.white70,
-                        fontStyle: FontStyle.italic,
-                      ),
+                      hintText: 'Name',
+                      hintStyle: const TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
                       filled: true,
                       fillColor: Colors.transparent,
                       enabledBorder: OutlineInputBorder(
-                        borderSide: BorderSide(color: Colors.white, width: 1.5),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                          borderSide: const BorderSide(color: Colors.white, width: 1.5),
+                          borderRadius: BorderRadius.circular(8)),
                       focusedBorder: OutlineInputBorder(
-                        borderSide: BorderSide(color: kAccentColor, width: 2),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                          borderSide: BorderSide(color: kAccentColor, width: 2),
+                          borderRadius: BorderRadius.circular(8)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _studentIdController,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z0-9]')),
+                      LengthLimitingTextInputFormatter(12),
+                      _DashTextInputFormatter(),
+                    ],
+                    keyboardType: TextInputType.text,
+                    style: const TextStyle(color: Colors.white, fontStyle: FontStyle.italic),
+                    decoration: InputDecoration(
+                      hintText: 'ID',
+                      hintStyle: const TextStyle(color: Colors.white70, fontStyle: FontStyle.italic),
+                      filled: true,
+                      fillColor: Colors.transparent,
+                      enabledBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Colors.white, width: 1.5),
+                          borderRadius: BorderRadius.circular(8)),
+                      focusedBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: kAccentColor, width: 2),
+                          borderRadius: BorderRadius.circular(8)),
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     ),
                   ),
@@ -221,11 +229,17 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
                     backgroundColor: kAccentColor,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
-                  onPressed: _addStudent,
+                  onPressed: () {
+                    final id   = _studentIdController.text.trim();
+                    final name = _studentNameController.text.trim();
+                    if (id.isNotEmpty && name.isNotEmpty) {
+                      _addStudent(id, name);
+                      _studentIdController.clear();
+                      _studentNameController.clear();
+                    }
+                  },
                   child: const Text('Enter'),
                 ),
               ],
@@ -234,5 +248,20 @@ class _AddSessionScreenState extends State<AddSessionScreen> {
         ),
       ),
     );
+  }
+}
+
+class _DashTextInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    String digits = newValue.text.replaceAll('-', '');
+    StringBuffer buffer = StringBuffer();
+    for (int i = 0; i < digits.length; i++) {
+      buffer.write(digits[i]);
+      if ((i == 3 || i == 8 || i == 10) && i != digits.length - 1) buffer.write('-');
+    }
+    return TextEditingValue(
+        text: buffer.toString(),
+        selection: TextSelection.collapsed(offset: buffer.length));
   }
 }

@@ -1,54 +1,45 @@
-// solo_session_screen.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart'; // Required for SystemChrome
+import 'package:flutter/services.dart';
 
-// Internal imports matching your project structure
 import 'theme.dart';
-import 'start_session.dart'; // Import the start_session.dart file
+import 'api_service.dart';
+import 'session_summary_screen.dart';
 
 class SoloSessionScreen extends StatefulWidget {
   final String sessionName;
+  final int    sessionId;
 
-  const SoloSessionScreen({super.key, required this.sessionName});
+  const SoloSessionScreen({
+    super.key,
+    required this.sessionName,
+    required this.sessionId,
+  });
 
   @override
   State<SoloSessionScreen> createState() => _SoloSessionScreenState();
 }
 
 class _SoloSessionScreenState extends State<SoloSessionScreen> {
-  // Timer variables
-  Timer? _timer;
-  Duration _duration = Duration.zero;
+  Timer?    _clockTimer;
+  Timer?    _pollTimer;
+  Duration  _duration  = Duration.zero;
+  DateTime? _startTime;
 
   @override
   void initState() {
     super.initState();
     _setSystemUIOverlay();
-    _startTimer();
+    _startTime = DateTime.now();
+    _startClock();
+    _startPolling();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _clockTimer?.cancel();
+    _pollTimer?.cancel();
     super.dispose();
-  }
-
-  void _startTimer() {
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      setState(() {
-        _duration = Duration(seconds: _duration.inSeconds + 1);
-      });
-    });
-  }
-
-  // Helper to format duration to HH:MM:SS
-  String _formatDuration(Duration duration) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    final hours = twoDigits(duration.inHours);
-    final minutes = twoDigits(duration.inMinutes.remainder(60));
-    final seconds = twoDigits(duration.inSeconds.remainder(60));
-    return "$hours:$minutes:$seconds";
   }
 
   void _setSystemUIOverlay() {
@@ -60,29 +51,79 @@ class _SoloSessionScreenState extends State<SoloSessionScreen> {
     ));
   }
 
-  void _handleTerminate() {
-    _timer?.cancel();
-    // Navigate back to the setup screen
-    Navigator.pushAndRemoveUntil(
+  void _startClock() {
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _duration = DateTime.now().difference(_startTime!));
+    });
+  }
+
+  void _startPolling() {
+    // Poll silently in background — only used to keep the server's
+    // snapshot_buffer warm; the summary reads from /history instead.
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
+      await ApiService.getLiveResults();
+    });
+  }
+
+  String _formatDuration(Duration d) {
+    final h = d.inHours.toString().padLeft(2, '0');
+    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  void _terminateSession() async {
+    _clockTimer?.cancel();
+    _pollTimer?.cancel();
+
+    await ApiService.endSession();
+
+    if (!mounted) return;
+
+    // Fetch full session history and average across all snapshots
+    final snapshots = await ApiService.getHistory(sessionId: widget.sessionId);
+    Map<String, double> averaged = {
+      'highly_engaged': 0,
+      'engaged':        0,
+      'barely_engaged': 0,
+      'not_engaged':    0,
+    };
+    if (snapshots.isNotEmpty) {
+      for (final snap in snapshots) {
+        averaged['highly_engaged'] = averaged['highly_engaged']! + (snap['highly_engaged'] as num).toDouble();
+        averaged['engaged']        = averaged['engaged']!        + (snap['engaged']        as num).toDouble();
+        averaged['barely_engaged'] = averaged['barely_engaged']! + (snap['barely_engaged'] as num).toDouble();
+        averaged['not_engaged']    = averaged['not_engaged']!    + (snap['not_engaged']    as num).toDouble();
+      }
+      averaged.updateAll((key, val) => val / snapshots.length);
+    }
+
+    if (!mounted) return;
+    Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (context) => const SessionSetupScreen()),
-      (route) => false,
+      MaterialPageRoute(
+        builder: (context) => SessionSummaryScreen(
+          sessionName: widget.sessionName,
+          sessionId:   widget.sessionId,
+          duration:    _formatDuration(_duration),
+          percentages: averaged,
+        ),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: kBackgroundColor, // Matches previous page background
+      backgroundColor: kBackgroundColor,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20.0), // Add side padding
+          padding: const EdgeInsets.symmetric(horizontal: 20.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const SizedBox(height: 60), // Increased height to lower the Session Name down a bit
-
-              // SESSION NAME Header
+              const SizedBox(height: 60),
               Text(
                 widget.sessionName.toUpperCase(),
                 textAlign: TextAlign.center,
@@ -93,47 +134,39 @@ class _SoloSessionScreenState extends State<SoloSessionScreen> {
                   letterSpacing: 1.0,
                 ),
               ),
-
-              const Spacer(), // Pushes timer to the visual middle
-
-              // Duration Label
+              const Spacer(),
               const Text(
                 'Duration:',
                 style: TextStyle(
                   color: kLightGreyColor,
                   fontSize: 48,
-                  fontWeight: FontWeight.w300, // Thin weight to match design
+                  fontWeight: FontWeight.w300,
                   letterSpacing: 1.0,
                 ),
               ),
               const SizedBox(height: 10),
-
-              // Timer Display
               Text(
                 _formatDuration(_duration),
                 style: const TextStyle(
                   color: kLightGreyColor,
                   fontSize: 80,
-                  fontWeight: FontWeight.w300, // Thin weight to match design
+                  fontWeight: FontWeight.w300,
                   letterSpacing: 2.0,
                 ),
               ),
-
-              const Spacer(), // Pushes button to the bottom
-
-              // TERMINATE SESSION Button
+              const Spacer(),
               Padding(
-                padding: const EdgeInsets.only(bottom: 40.0), // Bottom spacing
+                padding: const EdgeInsets.only(bottom: 40.0),
                 child: SizedBox(
-                  width: double.infinity, // Makes button full width
-                  height: 55, // Slightly taller button
+                  width: double.infinity,
+                  height: 55,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: kAccentColor, // Use the app's accent color
+                      backgroundColor: kAccentColor,
                       foregroundColor: Colors.white,
-                      elevation: 0, // Flat design
+                      elevation: 0,
                       textStyle: const TextStyle(
-                        fontWeight: FontWeight.bold, 
+                        fontWeight: FontWeight.bold,
                         fontSize: 18,
                         letterSpacing: 1.0,
                       ),
@@ -141,7 +174,7 @@ class _SoloSessionScreenState extends State<SoloSessionScreen> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                     ),
-                    onPressed: _handleTerminate,
+                    onPressed: _terminateSession,
                     child: const Text('TERMINATE SESSION'),
                   ),
                 ),

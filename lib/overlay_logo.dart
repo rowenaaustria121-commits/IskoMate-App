@@ -11,32 +11,19 @@ class OverlayLogoButton extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 16.0, right: 16.0),
-      child: SizedBox(
-        width: 52,
-        height: 52,
-        child: Material(
-          color: Colors.transparent,
-          shape: const CircleBorder(),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(26),
-            onTap: isOnAbout
-                ? null
-                : () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const AboutUsScreen()),
-                    );
-                  },
-            child: ClipOval(
-              child: Image.asset(
-                'assets/iskomate_logo.png',
-                fit: BoxFit.cover,
-                width: 52,
-                height: 52,
-              ),
-            ),
-          ),
-        ),
+      child: IconButton(
+        iconSize: 28,
+        padding: EdgeInsets.zero,
+        splashRadius: 24,
+        icon: const Icon(Icons.info_outline, color: Colors.white),
+        onPressed: isOnAbout
+            ? null
+            : () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AboutUsScreen()),
+                );
+              },
       ),
     );
   }
